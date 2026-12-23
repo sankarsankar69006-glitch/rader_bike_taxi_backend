@@ -1,6 +1,7 @@
 
 package com.example.project.security;
 
+import java.util.Arrays;
 import java.util.List;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -43,14 +44,12 @@ public class SecurityConfig {
                 new DaoAuthenticationProvider(userDetailsService);
 
         provider.setPasswordEncoder(passwordEncoder);
-
         return provider;
     }
 
     @Bean
     public AuthenticationManager authenticationManager(
             DaoAuthenticationProvider authenticationProvider) {
-
         return new ProviderManager(authenticationProvider);
     }
 
@@ -127,22 +126,28 @@ public class SecurityConfig {
 
         CorsConfiguration configuration = new CorsConfiguration();
 
-        configuration.setAllowedOrigins(
-            List.of(
-                frontendOrigin,
-                "http://localhost:5174",
-                "http://captain.localhost:5174"
+        List<String> allowedOrigins = Arrays.stream(
+                frontendOrigin.split(",")
             )
+            .map(String::trim)
+            .filter(origin -> !origin.isEmpty())
+            .toList();
+
+        configuration.setAllowedOrigins(allowedOrigins);
+
+        configuration.setAllowedOrigins(
+            new java.util.ArrayList<>(allowedOrigins) {{
+                add("http://localhost:5173");
+                add("http://localhost:5174");
+                add("http://captain.localhost:5174");
+            }}
         );
 
         configuration.setAllowedMethods(
             List.of("GET", "POST", "PUT", "DELETE", "OPTIONS")
         );
 
-        configuration.setAllowedHeaders(
-            List.of("*")
-        );
-
+        configuration.setAllowedHeaders(List.of("*"));
         configuration.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source =
