@@ -160,75 +160,110 @@ public class RideRequestService {
     }
 
     // CALCULATE ROAD DISTANCE USING OSRM
-    private double calculateRoadDistance(
-            double pickupLatitude,
-            double pickupLongitude,
-            double destinationLatitude,
-            double destinationLongitude) {
+private double calculateRoadDistance(
+        double pickupLatitude,
+        double pickupLongitude,
+        double destinationLatitude,
+        double destinationLongitude) {
 
-        try {
-            String url = String.format(
-                    Locale.ROOT,
-                    "https://router.project-osrm.org/route/v1/driving/%f,%f;%f,%f?overview=false",
-                    pickupLongitude,
-                    pickupLatitude,
-                    destinationLongitude,
-                    destinationLatitude);
+    String url = String.format(
+            Locale.ROOT,
+            "https://router.project-osrm.org/route/v1/driving/%f,%f;%f,%f?overview=false",
+            pickupLongitude,
+            pickupLatitude,
+            destinationLongitude,
+            destinationLatitude);
 
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .timeout(Duration.ofSeconds(20))
-                    .header("User-Agent", "RADER-Ride-App")
-                    .GET()
-                    .build();
+    try {
+        System.out.println("[RADER-OSRM] Requesting route: " + url);
 
-            HttpResponse<String> response =
-                    HTTP_CLIENT.send(
-                            request,
-                            HttpResponse.BodyHandlers.ofString());
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofSeconds(20))
+                .header("User-Agent", "RADER-Ride-App")
+                .GET()
+                .build();
 
-            if (response.statusCode() != 200) {
-                throw new RuntimeException(
-                        "Unable to calculate road distance. Please try again.");
-            }
+        HttpResponse<String> response =
+                HTTP_CLIENT.send(
+                        request,
+                        HttpResponse.BodyHandlers.ofString());
 
-            String json = response.body();
+        System.out.println(
+                "[RADER-OSRM] HTTP Status: " + response.statusCode());
 
-            if (!json.contains("\"code\":\"Ok\"")) {
-                throw new RuntimeException(
-                        "Road route not found between selected locations.");
-            }
+        if (response.statusCode() != 200) {
+            System.err.println(
+                    "[RADER-OSRM] Error response: " + response.body());
 
-            Pattern pattern = Pattern.compile(
-                    "\"distance\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)");
-
-            Matcher matcher = pattern.matcher(json);
-
-            if (!matcher.find()) {
-                throw new RuntimeException(
-                        "Road distance is unavailable.");
-            }
-
-            double distanceMeters =
-                    Double.parseDouble(matcher.group(1));
-
-            if (distanceMeters <= 0) {
-                throw new RuntimeException(
-                        "Invalid road distance received.");
-            }
-
-            return distanceMeters / 1000.0;
-
-        } catch (RuntimeException e) {
-            throw e;
-        } catch (Exception e) {
             throw new RuntimeException(
-                    "Unable to calculate estimated fare. "
-                    + "Please check your internet connection and try again.",
-                    e);
+                    "Unable to calculate road distance. Please try again.");
         }
-    }
 
+        String json = response.body();
+
+        if (!json.contains("\"code\":\"Ok\"")) {
+            System.err.println(
+                    "[RADER-OSRM] Invalid route response: " + json);
+
+            throw new RuntimeException(
+                    "Road route not found between selected locations.");
+        }
+
+        Pattern pattern = Pattern.compile(
+                "\"distance\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)");
+
+        Matcher matcher = pattern.matcher(json);
+
+        if (!matcher.find()) {
+            System.err.println(
+                    "[RADER-OSRM] Distance field missing: " + json);
+
+            throw new RuntimeException(
+                    "Road distance is unavailable.");
+        }
+
+        double distanceMeters =
+                Double.parseDouble(matcher.group(1));
+
+        if (!Double.isFinite(distanceMeters)
+                || distanceMeters <= 0) {
+
+            throw new RuntimeException(
+                    "Invalid road distance received.");
+        }
+
+        double distanceKm = distanceMeters / 1000.0;
+
+        System.out.println(
+                "[RADER-OSRM] Road distance: " + distanceKm + " KM");
+
+        return distanceKm;
+
+    } catch (InterruptedException e) {
+
+        Thread.currentThread().interrupt();
+
+        System.err.println(
+                "[RADER-OSRM] Request interrupted: " + e);
+
+        throw new RuntimeException(
+                "Road distance request was interrupted.", e);
+
+    } catch (Exception e) {
+
+        System.err.println(
+                "[RADER-OSRM] Request failed: "
+                + e.getClass().getName()
+                + " - "
+                + e.getMessage());
+
+        throw new RuntimeException(
+                "Unable to calculate estimated fare. "
+                + "Please check your internet connection and try again.",
+                e);
+    }
+}
     // CAPTAIN ACCEPT RIDE
     @Transactional
     public RideRequest acceptRide(Long rideId, String captainEmail) {
