@@ -53,7 +53,8 @@ public class RideRequestService {
 
     private static final HttpClient HTTP_CLIENT =
             HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(10))
+                    .connectTimeout(Duration.ofSeconds(15))
+                    .followRedirects(HttpClient.Redirect.NORMAL)
                     .build();
 
     private final RideRequestRepository rideRequestRepository;
@@ -160,110 +161,114 @@ public class RideRequestService {
     }
 
     // CALCULATE ROAD DISTANCE USING OSRM
-private double calculateRoadDistance(
-        double pickupLatitude,
-        double pickupLongitude,
-        double destinationLatitude,
-        double destinationLongitude) {
+    private double calculateRoadDistance(
+            double pickupLatitude,
+            double pickupLongitude,
+            double destinationLatitude,
+            double destinationLongitude) {
 
-    String url = String.format(
-            Locale.ROOT,
-            "https://router.project-osrm.org/route/v1/driving/%f,%f;%f,%f?overview=false",
-            pickupLongitude,
-            pickupLatitude,
-            destinationLongitude,
-            destinationLatitude);
+        String url = String.format(
+                Locale.ROOT,
+                "https://routing.openstreetmap.de/routed-car/route/v1/driving/%f,%f;%f,%f?overview=false",
+                pickupLongitude,
+                pickupLatitude,
+                destinationLongitude,
+                destinationLatitude);
 
-    try {
-        System.out.println("[RADER-OSRM] Requesting route: " + url);
+        try {
+            System.out.println(
+                    "[RADER-OSRM] Requesting route from alternate OSRM server");
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create(url))
-                .timeout(Duration.ofSeconds(20))
-                .header("User-Agent", "RADER-Ride-App")
-                .GET()
-                .build();
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .timeout(Duration.ofSeconds(30))
+                    .header("User-Agent", "RADER-Ride-App/1.0")
+                    .header("Accept", "application/json")
+                    .GET()
+                    .build();
 
-        HttpResponse<String> response =
-                HTTP_CLIENT.send(
-                        request,
-                        HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response =
+                    HTTP_CLIENT.send(
+                            request,
+                            HttpResponse.BodyHandlers.ofString());
 
-        System.out.println(
-                "[RADER-OSRM] HTTP Status: " + response.statusCode());
+            System.out.println(
+                    "[RADER-OSRM] HTTP Status: " + response.statusCode());
 
-        if (response.statusCode() != 200) {
+            if (response.statusCode() != 200) {
+                System.err.println(
+                        "[RADER-OSRM] Error response: " + response.body());
+
+                throw new RuntimeException(
+                        "OSRM server returned HTTP "
+                        + response.statusCode());
+            }
+
+            String json = response.body();
+
+            if (!json.contains("\"code\":\"Ok\"")) {
+                System.err.println(
+                        "[RADER-OSRM] Invalid route response: " + json);
+
+                throw new RuntimeException(
+                        "Road route not found between selected locations.");
+            }
+
+            Pattern pattern = Pattern.compile(
+                    "\"distance\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)");
+
+            Matcher matcher = pattern.matcher(json);
+
+            if (!matcher.find()) {
+                System.err.println(
+                        "[RADER-OSRM] Distance field missing: " + json);
+
+                throw new RuntimeException(
+                        "Road distance is unavailable.");
+            }
+
+            double distanceMeters =
+                    Double.parseDouble(matcher.group(1));
+
+            if (!Double.isFinite(distanceMeters)
+                    || distanceMeters <= 0) {
+                throw new RuntimeException(
+                        "Invalid road distance received.");
+            }
+
+            double distanceKm = distanceMeters / 1000.0;
+
+            System.out.println(
+                    "[RADER-OSRM] Road distance: "
+                    + distanceKm + " KM");
+
+            return distanceKm;
+
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
             System.err.println(
-                    "[RADER-OSRM] Error response: " + response.body());
+                    "[RADER-OSRM] Request interrupted: " + e);
 
             throw new RuntimeException(
-                    "Unable to calculate road distance. Please try again.");
-        }
+                    "Road distance request was interrupted.", e);
 
-        String json = response.body();
+        } catch (Exception e) {
 
-        if (!json.contains("\"code\":\"Ok\"")) {
             System.err.println(
-                    "[RADER-OSRM] Invalid route response: " + json);
+                    "[RADER-OSRM] Request failed: "
+                    + e.getClass().getName()
+                    + " - "
+                    + e.getMessage());
 
             throw new RuntimeException(
-                    "Road route not found between selected locations.");
+                    "Unable to calculate estimated fare. "
+                    + "Please check your internet connection and try again.",
+                    e);
         }
-
-        Pattern pattern = Pattern.compile(
-                "\"distance\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)");
-
-        Matcher matcher = pattern.matcher(json);
-
-        if (!matcher.find()) {
-            System.err.println(
-                    "[RADER-OSRM] Distance field missing: " + json);
-
-            throw new RuntimeException(
-                    "Road distance is unavailable.");
-        }
-
-        double distanceMeters =
-                Double.parseDouble(matcher.group(1));
-
-        if (!Double.isFinite(distanceMeters)
-                || distanceMeters <= 0) {
-
-            throw new RuntimeException(
-                    "Invalid road distance received.");
-        }
-
-        double distanceKm = distanceMeters / 1000.0;
-
-        System.out.println(
-                "[RADER-OSRM] Road distance: " + distanceKm + " KM");
-
-        return distanceKm;
-
-    } catch (InterruptedException e) {
-
-        Thread.currentThread().interrupt();
-
-        System.err.println(
-                "[RADER-OSRM] Request interrupted: " + e);
-
-        throw new RuntimeException(
-                "Road distance request was interrupted.", e);
-
-    } catch (Exception e) {
-
-        System.err.println(
-                "[RADER-OSRM] Request failed: "
-                + e.getClass().getName()
-                + " - "
-                + e.getMessage());
-
-        throw new RuntimeException(
-                "Unable to calculate estimated fare. "
-                + "Please check your internet connection and try again.",
-                e);
     }
-}
+
     // CAPTAIN ACCEPT RIDE
     @Transactional
     public RideRequest acceptRide(Long rideId, String captainEmail) {
@@ -312,7 +317,6 @@ private double calculateRoadDistance(
         ride.setAssignedCaptain(captain);
         ride.setStatus("ACCEPTED");
 
-        // Offer is now converted into an accepted assignment.
         ride.setOfferedCaptain(null);
         ride.setOfferSentAt(null);
 
@@ -357,17 +361,12 @@ private double calculateRoadDistance(
 
         rideDeclineRepository.save(decline);
 
-        // Close this captain's offer.
         ride.setOfferedCaptain(null);
         ride.setOfferSentAt(null);
-
-        // A decline is NOT a captain cancellation.
-        // It only closes this offer and excludes this captain from this ride.
-        // The customer's booking must remain REQUESTED.
         ride.setStatus("REQUESTED");
+
         rideRequestRepository.save(ride);
 
-        // Always try the next eligible captain after the transaction commits.
         afterCommit(() ->
                 rideDispatchService.dispatchNextCaptain(rideId));
     }
@@ -403,7 +402,6 @@ private double calculateRoadDistance(
         String previousCaptainEmail = assignedCaptain.getEmail();
         Long cancelledRideId = ride.getId();
 
-        // Count this captain as an attempt for this booking.
         saveRideDeclineIfNotExists(ride, assignedCaptain);
 
         int count = ride.getCustomerCancellationCount() == null
@@ -415,7 +413,8 @@ private double calculateRoadDistance(
         clearAssignedCaptainAndOtp(ride);
 
         boolean customerLimitReached =
-                ride.getCustomerCancellationCount() >= MAX_CUSTOMER_CANCELLATIONS;
+                ride.getCustomerCancellationCount()
+                >= MAX_CUSTOMER_CANCELLATIONS;
 
         if (customerLimitReached) {
             ride.setStatus("CANCELLED");
@@ -467,7 +466,6 @@ private double calculateRoadDistance(
                     "You can cancel only an accepted ride before arrival");
         }
 
-        // Save this captain as one unique attempt.
         saveRideDeclineIfNotExists(ride, captain);
 
         int count = ride.getCaptainCancellationCount() == null
@@ -478,10 +476,9 @@ private double calculateRoadDistance(
 
         clearAssignedCaptainAndOtp(ride);
 
-        // Only ACCEPTED -> CANCEL by a captain increments this counter.
-        // Declines and 30-second offer timeouts never affect this value.
         boolean captainCancellationLimitReached =
-                ride.getCaptainCancellationCount() >= MAX_CAPTAIN_CANCELLATIONS;
+                ride.getCaptainCancellationCount()
+                >= MAX_CAPTAIN_CANCELLATIONS;
 
         if (captainCancellationLimitReached) {
             ride.setStatus("CANCELLED");
@@ -491,8 +488,6 @@ private double calculateRoadDistance(
 
         RideRequest savedRide = rideRequestRepository.save(ride);
 
-        // After the third accepted-ride cancellation, close the booking.
-        // Otherwise send the same booking to the next eligible captain.
         if (!captainCancellationLimitReached) {
             afterCommit(() ->
                     rideDispatchService.dispatchNextCaptain(rideId));
@@ -519,7 +514,7 @@ private double calculateRoadDistance(
         }
     }
 
-    // GET ALL CAPTAINS WHO DECLINED OR CANCELLED THIS RIDE (EXCLUSION LIST)
+    // GET ALL CAPTAINS WHO DECLINED OR CANCELLED THIS RIDE
     private Set<Long> getExcludedCaptainIds(Long rideId) {
 
         Set<Long> excludedCaptainIds = new HashSet<>();
@@ -543,7 +538,6 @@ private double calculateRoadDistance(
     private void clearAssignedCaptainAndOtp(RideRequest ride) {
 
         ride.setAssignedCaptain(null);
-
         ride.setOfferedCaptain(null);
         ride.setOfferSentAt(null);
 
@@ -554,7 +548,7 @@ private double calculateRoadDistance(
         ride.setArrivedAt(null);
     }
 
-    // RUN ACTION ONLY AFTER THE DATABASE TRANSACTION COMMITS
+    // RUN ACTION ONLY AFTER DATABASE TRANSACTION COMMITS
     private void afterCommit(Runnable action) {
 
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
