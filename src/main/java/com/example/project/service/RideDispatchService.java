@@ -8,6 +8,7 @@ import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -32,22 +33,24 @@ public class RideDispatchService {
     private final NearbyCaptainService nearbyCaptainService;
     private final RideNotificationService rideNotificationService;
     private final UserRepository userRepository;
+    private final ObjectProvider<RideDispatchService> selfProvider;
 
     public RideDispatchService(
             RideRequestRepository rideRequestRepository,
             RideDeclineRepository rideDeclineRepository,
             NearbyCaptainService nearbyCaptainService,
             RideNotificationService rideNotificationService,
-            UserRepository userRepository) {
+            UserRepository userRepository,
+            ObjectProvider<RideDispatchService> selfProvider) {
 
         this.rideRequestRepository = rideRequestRepository;
         this.rideDeclineRepository = rideDeclineRepository;
         this.nearbyCaptainService = nearbyCaptainService;
         this.rideNotificationService = rideNotificationService;
         this.userRepository = userRepository;
+        this.selfProvider = selfProvider;
     }
 
-    // SEND OFFER TO THE NEXT ELIGIBLE CAPTAIN
     @Transactional
     public void dispatchNextCaptain(Long rideId) {
 
@@ -62,8 +65,6 @@ public class RideDispatchService {
             return;
         }
 
-        // Collect captains who already declined or timed out.
-        // These captains should not receive the same ride again.
         Set<Long> excludedCaptainIds = new HashSet<>();
 
         List<RideDecline> previousAttempts =
@@ -84,14 +85,14 @@ public class RideDispatchService {
 
         if (captains == null || captains.isEmpty()) {
             log.info(
-                    "No new eligible captain currently available for ride #{}. "
-                    + "Ride remains REQUESTED.",
-                    rideId
+                    "[RADER-DISPATCH] Ride #{}: No eligible captain. "
+                    + "Excluded IDs: {}. Booking remains REQUESTED.",
+                    rideId,
+                    excludedCaptainIds
             );
             return;
         }
 
-        // Select the nearest eligible captain.
         NearbyCaptainService.NearbyCaptainResponse nextCaptain =
                 captains.get(0);
 
@@ -106,7 +107,7 @@ public class RideDispatchService {
 
         if (captain == null) {
             log.warn(
-                    "Captain #{} could not be loaded for ride #{}",
+                    "[RADER-DISPATCH] Captain #{} unavailable for ride #{}",
                     captainId,
                     rideId
             );
@@ -128,15 +129,14 @@ public class RideDispatchService {
         );
 
         log.info(
-                "Ride #{} offered to Captain #{}. Previously excluded captains: {}",
+                "[RADER-DISPATCH] Ride #{} offered to Captain #{}. "
+                + "Excluded IDs: {}",
                 rideId,
                 captainId,
-                excludedCaptainIds.size()
+                excludedCaptainIds
         );
     }
 
-    // EXPIRE OFFER AFTER 30 SECONDS.
-    // TIMEOUT DOES NOT CANCEL CUSTOMER BOOKING.
     @Transactional
     public void expireOffer(Long rideId, LocalDateTime cutoff) {
 
@@ -155,40 +155,38 @@ public class RideDispatchService {
         User expiredCaptain = ride.getOfferedCaptain();
         Long expiredCaptainId = expiredCaptain.getId();
 
-        // Record this captain as already attempted.
         if (!rideDeclineRepository.existsByRideIdAndCaptainId(
                 rideId, expiredCaptainId)) {
 
             RideDecline timeoutRecord = new RideDecline();
             timeoutRecord.setRide(ride);
             timeoutRecord.setCaptain(expiredCaptain);
+            timeoutRecord.setReason("OFFER_TIMEOUT");
 
-            rideDeclineRepository.saveAndFlush(timeoutRecord);
+            rideDeclineRepository.save(timeoutRecord);
         }
 
-        // Close only this captain's offer.
-        // Keep customer ride REQUESTED.
         ride.setOfferedCaptain(null);
         ride.setOfferSentAt(null);
 
-        // IMPORTANT:
-        // Do not change ride status to CANCELLED here.
-        // Do not use the number of declines/timeouts as cancellation count.
-
         rideRequestRepository.save(ride);
 
-        afterCommit(() ->
-                rideNotificationService.notifyCaptainOfferClosed(
-                        expiredCaptainId,
-                        rideId,
-                        "RIDE_OFFER_EXPIRED",
-                        "This ride offer has expired."
-                )
-        );
+        afterCommit(() -> {
+
+            rideNotificationService.notifyCaptainOfferClosed(
+                    expiredCaptainId,
+                    rideId,
+                    "RIDE_OFFER_EXPIRED",
+                    "This ride offer has expired."
+            );
+
+            // Call through Spring proxy so @Transactional is applied.
+            selfProvider.getObject().dispatchNextCaptain(rideId);
+        });
 
         log.info(
-                "Ride #{} offer expired for Captain #{}. "
-                + "Customer booking remains REQUESTED.",
+                "[RADER-DISPATCH] Ride #{} offer expired for Captain #{}. "
+                + "Booking remains REQUESTED.",
                 rideId,
                 expiredCaptainId
         );
@@ -205,7 +203,10 @@ public class RideDispatchService {
                             try {
                                 action.run();
                             } catch (RuntimeException e) {
-                                log.error("Ride notification failed", e);
+                                log.error(
+                                        "Ride notification/dispatch failed",
+                                        e
+                                );
                             }
                         }
                     }

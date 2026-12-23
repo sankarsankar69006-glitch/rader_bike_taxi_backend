@@ -12,7 +12,10 @@ import com.example.project.entity.RideDecline;
 public interface RideDeclineRepository
         extends JpaRepository<RideDecline, Long> {
 
-    boolean existsByRideIdAndCaptainId(Long rideId, Long captainId);
+    boolean existsByRideIdAndCaptainId(
+            Long rideId,
+            Long captainId
+    );
 
     List<RideDecline> findByRideId(Long rideId);
 

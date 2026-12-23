@@ -53,6 +53,10 @@ public class RideRequestService {
     private static final int MAX_CUSTOMER_CANCELLATIONS = 3;
     private static final int MAX_CAPTAIN_CANCELLATIONS = 3;
 
+    private static final String REASON_DECLINED = "DECLINED";
+    private static final String REASON_CUSTOMER_CANCELLED = "CUSTOMER_CANCELLED";
+    private static final String REASON_CAPTAIN_CANCELLED = "CAPTAIN_CANCELLED";
+
     private static final List<String> OSRM_SERVERS = List.of(
             "https://router.project-osrm.org/route/v1/driving/",
             "https://routing.openstreetmap.de/routed-car/route/v1/driving/"
@@ -218,7 +222,6 @@ public class RideRequestService {
             }
         }
 
-        // BOTH OSRM SERVERS FAILED - USE FALLBACK
         double straightDistance = calculateDistance(
                 pickupLatitude,
                 pickupLongitude,
@@ -335,8 +338,7 @@ public class RideRequestService {
                     "This ride offer is not assigned to you");
         }
 
-        if (rideDeclineRepository.existsByRideIdAndCaptainId(
-                rideId, captain.getId())) {
+        if (isCaptainExcluded(rideId, captain.getId())) {
             throw new RuntimeException(
                     "You have already declined or cancelled this ride");
         }
@@ -389,11 +391,7 @@ public class RideRequestService {
                     "This ride offer is not assigned to you");
         }
 
-        boolean alreadyDeclined =
-                rideDeclineRepository.existsByRideIdAndCaptainId(
-                        rideId, captain.getId());
-
-        if (alreadyDeclined) {
+        if (isCaptainExcluded(rideId, captain.getId())) {
             throw new RuntimeException(
                     "You have already declined this ride");
         }
@@ -401,6 +399,7 @@ public class RideRequestService {
         RideDecline decline = new RideDecline();
         decline.setRide(ride);
         decline.setCaptain(captain);
+        decline.setReason(REASON_DECLINED);
 
         rideDeclineRepository.save(decline);
 
@@ -445,7 +444,10 @@ public class RideRequestService {
         String previousCaptainEmail = assignedCaptain.getEmail();
         Long cancelledRideId = ride.getId();
 
-        saveRideDeclineIfNotExists(ride, assignedCaptain);
+        saveRideDeclineIfNotExists(
+                ride,
+                assignedCaptain,
+                REASON_CUSTOMER_CANCELLED);
 
         int count = ride.getCustomerCancellationCount() == null
                 ? 0
@@ -509,7 +511,10 @@ public class RideRequestService {
                     "You can cancel only an accepted ride before arrival");
         }
 
-        saveRideDeclineIfNotExists(ride, captain);
+        saveRideDeclineIfNotExists(
+                ride,
+                captain,
+                REASON_CAPTAIN_CANCELLED);
 
         int count = ride.getCaptainCancellationCount() == null
                 ? 0
@@ -539,38 +544,65 @@ public class RideRequestService {
         return savedRide;
     }
 
-    // SAVE CAPTAIN IN EXCLUSION LIST
+    // SAVE CAPTAIN IN EXCLUSION LIST WITH REASON
+    // Existing timeout record is updated instead of inserting a duplicate.
     private void saveRideDeclineIfNotExists(
             RideRequest ride,
-            User captain) {
+            User captain,
+            String reason) {
 
-        boolean alreadyExists =
-                rideDeclineRepository.existsByRideIdAndCaptainId(
-                        ride.getId(), captain.getId());
+        List<RideDecline> records =
+                rideDeclineRepository.findByRideId(ride.getId());
 
-        if (!alreadyExists) {
-            RideDecline decline = new RideDecline();
-            decline.setRide(ride);
-            decline.setCaptain(captain);
+        for (RideDecline record : records) {
 
-            rideDeclineRepository.save(decline);
+            if (record.getCaptain() != null
+                    && record.getCaptain().getId().equals(captain.getId())) {
+
+                record.setReason(reason);
+                rideDeclineRepository.save(record);
+                return;
+            }
         }
+
+        RideDecline decline = new RideDecline();
+        decline.setRide(ride);
+        decline.setCaptain(captain);
+        decline.setReason(reason);
+
+        rideDeclineRepository.save(decline);
     }
 
-    // GET ALL CAPTAINS WHO DECLINED OR CANCELLED THIS RIDE
+    // CHECK WHETHER CAPTAIN IS EXCLUDED FROM THIS RIDE
+    private boolean isCaptainExcluded(Long rideId, Long captainId) {
+
+        List<RideDecline> records =
+                rideDeclineRepository.findByRideId(rideId);
+
+        for (RideDecline record : records) {
+
+            if (record.getCaptain() != null
+                    && record.getCaptain().getId().equals(captainId)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // GET ALL CAPTAINS WHO ALREADY ATTEMPTED THIS RIDE
     private Set<Long> getExcludedCaptainIds(Long rideId) {
 
         Set<Long> excludedCaptainIds = new HashSet<>();
 
-        List<RideDecline> declines =
+        List<RideDecline> records =
                 rideDeclineRepository.findByRideId(rideId);
 
-        if (declines != null) {
-            for (RideDecline decline : declines) {
-                if (decline.getCaptain() != null) {
-                    excludedCaptainIds.add(
-                            decline.getCaptain().getId());
-                }
+        for (RideDecline record : records) {
+
+            if (record.getCaptain() != null) {
+                excludedCaptainIds.add(
+                        record.getCaptain().getId());
             }
         }
 

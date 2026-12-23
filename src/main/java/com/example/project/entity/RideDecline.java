@@ -31,6 +31,9 @@ public class RideDecline {
     @Column(nullable = false)
     private LocalDateTime declinedAt;
 
+    @Column(length = 30)
+    private String reason;
+
     public RideDecline() {
     }
 
@@ -63,5 +66,13 @@ public class RideDecline {
 
     public LocalDateTime getDeclinedAt() {
         return declinedAt;
+    }
+
+    public String getReason() {
+        return reason;
+    }
+
+    public void setReason(String reason) {
+        this.reason = reason;
     }
 }
