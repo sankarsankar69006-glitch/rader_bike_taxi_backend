@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,6 +21,9 @@ import com.example.project.repository.UserRepository;
 
 @Service
 public class NearbyCaptainService {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(NearbyCaptainService.class);
 
     private static final double SEARCH_RADIUS_KM = 3.0;
     private static final int GPS_FRESHNESS_MINUTES = 2;
@@ -82,23 +87,55 @@ public class NearbyCaptainService {
                 LocalDateTime.now().minusMinutes(
                         GPS_FRESHNESS_MINUTES);
 
+        int staleCount = 0;
+        int notApprovedCount = 0;
+        int excludedCount = 0;
+        int outsideRadiusCount = 0;
+
+        log.info(
+                "[RADER-DISPATCH-CHECK] Pickup: {}, {} | Approved captains: {} | ON DUTY locations: {}",
+                pickupLatitude,
+                pickupLongitude,
+                approvedCaptains.size(),
+                activeLocations.size());
+
         for (CaptainLocation location : activeLocations) {
+
+            Long captainId = location.getUserId();
 
             if (location.getUpdatedAt() == null
                     || location.getUpdatedAt().isBefore(
                             freshnessLimit)) {
+
+                staleCount++;
+
+                log.info(
+                        "[RADER-DISPATCH-CHECK] Captain {} skipped: GPS location is stale. UpdatedAt={}",
+                        captainId,
+                        location.getUpdatedAt());
+
                 continue;
             }
 
-            User captain = approvedCaptainMap.get(
-                    location.getUserId());
+            User captain = approvedCaptainMap.get(captainId);
 
             if (captain == null) {
+                notApprovedCount++;
+
+                log.info(
+                        "[RADER-DISPATCH-CHECK] Captain {} skipped: Captain is not APPROVED with role CAPTAIN",
+                        captainId);
+
                 continue;
             }
 
-            // Do not send the same ride to declined/cancelled captains.
             if (excluded.contains(captain.getId())) {
+                excludedCount++;
+
+                log.info(
+                        "[RADER-DISPATCH-CHECK] Captain {} skipped: Already excluded for this ride",
+                        captain.getId());
+
                 continue;
             }
 
@@ -117,6 +154,19 @@ public class NearbyCaptainService {
                                 distance,
                                 location.getLatitude(),
                                 location.getLongitude()));
+
+                log.info(
+                        "[RADER-DISPATCH-CHECK] Captain {} is ELIGIBLE. Distance={} km",
+                        captain.getId(),
+                        distance);
+
+            } else {
+                outsideRadiusCount++;
+
+                log.info(
+                        "[RADER-DISPATCH-CHECK] Captain {} skipped: Outside 3 KM radius. Distance={} km",
+                        captain.getId(),
+                        distance);
             }
         }
 
@@ -124,6 +174,14 @@ public class NearbyCaptainService {
                 (a, b) -> Double.compare(
                         a.getDistanceKm(),
                         b.getDistanceKm()));
+
+        log.info(
+                "[RADER-DISPATCH-CHECK] RESULT | Eligible: {} | Stale GPS: {} | Not approved: {} | Excluded: {} | Outside radius: {}",
+                nearbyCaptains.size(),
+                staleCount,
+                notApprovedCount,
+                excludedCount,
+                outsideRadiusCount);
 
         return nearbyCaptains;
     }
