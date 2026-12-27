@@ -30,12 +30,6 @@ public class CaptainLocation {
     public CaptainLocation() {
     }
 
-    @PrePersist
-    @PreUpdate
-    public void touch() {
-        updatedAt = LocalDateTime.now();
-    }
-
     public Long getId() {
         return id;
     }

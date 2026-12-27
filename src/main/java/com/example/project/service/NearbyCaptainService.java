@@ -27,6 +27,7 @@ public class NearbyCaptainService {
 
     private static final double SEARCH_RADIUS_KM = 3.0;
     private static final int GPS_FRESHNESS_MINUTES = 2;
+    private static final double MAX_LIVE_GPS_ACCURACY = 150.0;
 
     private final CaptainLocationRepository locationRepository;
     private final UserRepository userRepository;
@@ -88,6 +89,7 @@ public class NearbyCaptainService {
                         GPS_FRESHNESS_MINUTES);
 
         int staleCount = 0;
+        int invalidGpsCount = 0;
         int notApprovedCount = 0;
         int excludedCount = 0;
         int outsideRadiusCount = 0;
@@ -103,9 +105,9 @@ public class NearbyCaptainService {
 
             Long captainId = location.getUserId();
 
+            // GPS must have a real and fresh update
             if (location.getUpdatedAt() == null
-                    || location.getUpdatedAt().isBefore(
-                            freshnessLimit)) {
+                    || location.getUpdatedAt().isBefore(freshnessLimit)) {
 
                 staleCount++;
 
@@ -117,9 +119,40 @@ public class NearbyCaptainService {
                 continue;
             }
 
+            // Validate GPS accuracy
+            if (!Double.isFinite(location.getAccuracy())
+                    || location.getAccuracy() <= 0
+                    || location.getAccuracy() > MAX_LIVE_GPS_ACCURACY) {
+
+                invalidGpsCount++;
+
+                log.info(
+                        "[RADER-DISPATCH-CHECK] Captain {} skipped: Invalid or poor GPS accuracy. Accuracy={}m",
+                        captainId,
+                        location.getAccuracy());
+
+                continue;
+            }
+
+            // Validate stored GPS coordinates
+            if (!isValidCoordinate(location.getLatitude(), -90, 90)
+                    || !isValidCoordinate(location.getLongitude(), -180, 180)) {
+
+                invalidGpsCount++;
+
+                log.info(
+                        "[RADER-DISPATCH-CHECK] Captain {} skipped: Invalid GPS coordinates. Latitude={}, Longitude={}",
+                        captainId,
+                        location.getLatitude(),
+                        location.getLongitude());
+
+                continue;
+            }
+
             User captain = approvedCaptainMap.get(captainId);
 
             if (captain == null) {
+
                 notApprovedCount++;
 
                 log.info(
@@ -130,6 +163,7 @@ public class NearbyCaptainService {
             }
 
             if (excluded.contains(captain.getId())) {
+
                 excludedCount++;
 
                 log.info(
@@ -156,11 +190,13 @@ public class NearbyCaptainService {
                                 location.getLongitude()));
 
                 log.info(
-                        "[RADER-DISPATCH-CHECK] Captain {} is ELIGIBLE. Distance={} km",
+                        "[RADER-DISPATCH-CHECK] Captain {} is ELIGIBLE. Distance={} km | Accuracy={}m",
                         captain.getId(),
-                        distance);
+                        distance,
+                        location.getAccuracy());
 
             } else {
+
                 outsideRadiusCount++;
 
                 log.info(
@@ -176,9 +212,10 @@ public class NearbyCaptainService {
                         b.getDistanceKm()));
 
         log.info(
-                "[RADER-DISPATCH-CHECK] RESULT | Eligible: {} | Stale GPS: {} | Not approved: {} | Excluded: {} | Outside radius: {}",
+                "[RADER-DISPATCH-CHECK] RESULT | Eligible: {} | Stale GPS: {} | Invalid GPS: {} | Not approved: {} | Excluded: {} | Outside radius: {}",
                 nearbyCaptains.size(),
                 staleCount,
+                invalidGpsCount,
                 notApprovedCount,
                 excludedCount,
                 outsideRadiusCount);
